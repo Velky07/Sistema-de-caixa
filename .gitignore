@@ -1,0 +1,12 @@
+# Banco de dados local (protege vendas, clientes e valores reais)
+*.db
+*.sqlite
+*.sqlite3
+*.ico
+
+# Arquivos gerados pelo PyInstaller e Python
+dist/
+build/
+*.spec
+__pycache__/
+*.pyc
