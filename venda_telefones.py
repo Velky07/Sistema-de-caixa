@@ -1,9 +1,199 @@
+import os
+import subprocess
+import sys
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk, messagebox
+from fpdf import FPDF
 import database as db
 import tema
 
+
+FONTE_REGULAR = r"C:\Windows\Fonts\arial.ttf"
+FONTE_NEGRITO = r"C:\Windows\Fonts\arialbd.ttf"
+FONTE_ITALICO = r"C:\Windows\Fonts\ariali.ttf"
+
+
+def _caminho_recurso(nome_arquivo):
+    """Localiza arquivos tanto no Python normal quanto empacotado no .exe (PyInstaller)."""
+    base_path = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_path, nome_arquivo)
+
+
+class NotaTelefonePDF(FPDF):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.usar_utf8 = os.path.exists(FONTE_REGULAR)
+        if self.usar_utf8:
+            self.add_font("ArialUTF8", style="", fname=FONTE_REGULAR)
+            self.add_font("ArialUTF8", style="B", fname=FONTE_NEGRITO if os.path.exists(FONTE_NEGRITO) else FONTE_REGULAR)
+            self.add_font("ArialUTF8", style="I", fname=FONTE_ITALICO if os.path.exists(FONTE_ITALICO) else FONTE_REGULAR)
+            self.familia_fonte = "ArialUTF8"
+        else:
+            self.familia_fonte = "Helvetica"
+
+    def texto(self, valor):
+        s = str(valor or "")
+        if self.usar_utf8:
+            return s
+        return s.encode("latin-1", "replace").decode("latin-1")
+
+    def header(self):
+        caminho_logo = None
+        for nome in ("logo.png", "logo.jpg", "logo.jpeg"):
+            candidato = _caminho_recurso(nome)
+            if os.path.exists(candidato):
+                caminho_logo = candidato
+                break
+
+        if caminho_logo:
+            largura_logo = 42
+            x_centralizado = (210 - largura_logo) / 2
+            self.image(caminho_logo, x=x_centralizado, y=8, w=largura_logo)
+            self.ln(44)
+        else:
+            print("Logo não encontrada na pasta:", _caminho_recurso(""))
+            self.set_font(self.familia_fonte, "B", 16)
+            self.cell(0, 8, self.texto("OLIZ IMPORTS"), ln=True, align="C")
+
+        self.set_font(self.familia_fonte, "", 9)
+        self.cell(0, 5, self.texto("Comprovante de Venda e Termo de Garantia - Smartphones"), ln=True, align="C")
+        self.ln(3)
+        self.line(10, self.get_y(), 200, self.get_y())
+        self.ln(5)
+
+        
+    def footer(self):
+        self.set_y(-18)
+        self.set_font(self.familia_fonte, "I", 8)
+        self.set_text_color(100, 100, 100)
+        self.cell(
+            0,
+            5,
+            self.texto("Documento gerado eletronicamente. Guarde este comprovante para acionamento de garantia."),
+            ln=True,
+            align="C",
+        )
+        self.cell(0, 5, self.texto(f"Página {self.page_no()}"), align="C")
+
+
+def gerar_pdf_nota_telefone(dados, pasta_saida="notas_fiscais"):
+    os.makedirs(pasta_saida, exist_ok=True)
+
+    pdf = NotaTelefonePDF(orientation="P", unit="mm", format="A4")
+    pdf.set_auto_page_break(auto=True, margin=20)
+    pdf.add_page()
+    fonte = pdf.familia_fonte
+
+    # BLOCO 1: INFORMAÇÕES DA VENDA
+    pdf.set_fill_color(235, 238, 245)
+    pdf.set_font(fonte, "B", 11)
+    pdf.cell(0, 8, pdf.texto(f"  COMPROVANTE DE VENDA Nº {dados['numero_venda']}"), ln=True, fill=True)
+    pdf.ln(2)
+
+    pdf.set_font(fonte, "", 10)
+    pdf.cell(95, 6, pdf.texto(f"Data da Compra: {dados['data_compra']}"), ln=False)
+    pdf.cell(95, 6, pdf.texto(f"Pagamento: {dados['forma_pagamento']}"), ln=True)
+    pdf.ln(4)
+
+    # BLOCO 2: DADOS DO CLIENTE
+    pdf.set_font(fonte, "B", 11)
+    pdf.cell(0, 8, pdf.texto("  DADOS DO CLIENTE"), ln=True, fill=True)
+    pdf.ln(2)
+
+    pdf.set_font(fonte, "", 10)
+    pdf.cell(0, 6, pdf.texto(f"Nome Completo: {dados['cliente_nome']}"), ln=True)
+    pdf.cell(95, 6, pdf.texto(f"CPF / Documento: {dados['cliente_cpf']}"), ln=False)
+    pdf.cell(95, 6, pdf.texto(f"Telefone / WhatsApp: {dados['cliente_telefone']}"), ln=True)
+    pdf.ln(4)
+
+    # BLOCO 3: PRODUTO(S) ADQUIRIDO(S)
+    pdf.set_font(fonte, "B", 11)
+    pdf.cell(0, 8, pdf.texto("  APARELHO(S) ADQUIRIDO(S)"), ln=True, fill=True)
+    pdf.ln(2)
+
+    pdf.set_font(fonte, "", 10)
+    for item in dados["itens"]:
+        sub_txt = f"R$ {item['subtotal']:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+        pdf.cell(140, 6, pdf.texto(f"• {item['produto']} (Qtd: {item['qtd']})"), ln=False)
+        pdf.cell(50, 6, pdf.texto(sub_txt), ln=True, align="R")
+
+    pdf.ln(2)
+    total_txt = f"R$ {dados['valor_total']:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    pdf.set_font(fonte, "B", 11)
+    pdf.cell(0, 8, pdf.texto(f"Valor Total da Venda: {total_txt}"), ln=True)
+    pdf.ln(3)
+
+    # BLOCO 4: DETALHES DA TROCA (SE HOUVER)
+    troca_desc = (dados.get("troca_descricao") or "").strip()
+    if troca_desc:
+        pdf.set_font(fonte, "B", 11)
+        pdf.cell(0, 8, pdf.texto("  APARELHO RECEBIDO NA TROCA (ENTRADA)"), ln=True, fill=True)
+        pdf.ln(2)
+
+        pdf.set_font(fonte, "", 10)
+        pdf.multi_cell(0, 6, pdf.texto(troca_desc))
+        pdf.ln(3)
+
+    # BLOCO 5: OBSERVAÇÕES (IMEI, GARANTIA, DATA E CONDIÇÕES)
+    obs_nota = (dados.get("observacao_nota") or "").strip()
+    obs_cli = (dados.get("cliente_obs") or "").strip()
+    texto_obs = obs_nota if obs_nota else obs_cli
+
+    if texto_obs:
+        pdf.set_font(fonte, "B", 11)
+        pdf.cell(0, 8, pdf.texto("  OBSERVAÇÕES, IMEI E TERMO DE GARANTIA"), ln=True, fill=True)
+        pdf.ln(2)
+
+        pdf.set_font(fonte, "", 10)
+        pdf.multi_cell(0, 6, pdf.texto(texto_obs))
+        pdf.ln(4)
+
+    # BLOCO 6: DECLARAÇÃO E ASSINATURAS
+    pdf.ln(4)
+    pdf.set_font(fonte, "", 9)
+    pdf.multi_cell(
+        0,
+        5,
+        pdf.texto(
+            "Declaro ter recebido o aparelho descrito acima em perfeito estado de funcionamento, "
+            "conferido o número de IMEI e tomado ciência dos prazos e condições de garantia."
+        ),
+    )
+
+    pdf.ln(14)
+    y_ass = pdf.get_y()
+    pdf.line(15, y_ass, 95, y_ass)
+    pdf.line(115, y_ass, 195, y_ass)
+
+    pdf.set_font(fonte, "", 9)
+    pdf.cell(95, 6, pdf.texto("Assinatura da Loja"), align="C", ln=False)
+    pdf.cell(95, 6, pdf.texto(f"Assinatura: {dados['cliente_nome'][:32]}"), align="C", ln=True)
+
+    nome_limpo = "".join(c for c in dados["cliente_nome"] if c.isalnum() or c in (" ", "_")).strip()
+    nome_limpo = nome_limpo.replace(" ", "_") or "cliente"
+    caminho = os.path.join(pasta_saida, f"Nota_{dados['numero_venda']}_{nome_limpo}.pdf")
+    pdf.output(caminho)
+    return caminho
+
+
+def abrir_arquivo_pdf(caminho_pdf):
+    if sys.platform == "win32":
+        os.startfile(caminho_pdf)
+    elif sys.platform == "darwin":
+        subprocess.run(["open", caminho_pdf], check=False)
+    else:
+        subprocess.run(["xdg-open", caminho_pdf], check=False)
+
+
 class TelaVendaTelefones(ttk.Frame):
+    MODELO_OBS_NOTA = (
+        "IMEI 1: \n"
+        "IMEI 2: \n"
+        "Garantia: 90 dias (não cobre mau uso, queda, tela quebrada ou contato com líquido)\n"
+        "Condições / Acessórios: "
+    )
+
     def __init__(self, parent):
         super().__init__(parent)
         self.carrinho = []
@@ -20,18 +210,23 @@ class TelaVendaTelefones(ttk.Frame):
     def montar_interface(self):
         cores = tema.obter_cores()
 
-        # --- BLOCO 1: IDENTIFICAÇÃO DO CLIENTE ---
+        # --- BLOCO 1: IDENTIFICAÇÃO DO CLIENTE + CONSULTA DE NOTAS ---
         frame_cliente = ttk.LabelFrame(self, text="1. Cliente Comprador (Obrigatório para Venda de Telefones)")
         frame_cliente.pack(fill="x", padx=10, pady=(8, 4))
 
         ttk.Label(frame_cliente, text="Cliente:").grid(row=0, column=0, padx=6, pady=8, sticky="w")
-        self.combo_clientes = ttk.Combobox(frame_cliente, width=48)
+        self.combo_clientes = ttk.Combobox(frame_cliente, width=44)
         self.combo_clientes.grid(row=0, column=1, padx=5, sticky="w")
         self.combo_clientes.bind("<KeyRelease>", self.filtrar_clientes_inline)
+        self.combo_clientes.bind("<<ComboboxSelected>>", self.ao_selecionar_cliente)
 
         ttk.Button(
             frame_cliente, text="+ Novo Cliente Rápido", command=self.abrir_cadastro_rapido_cliente
-        ).grid(row=0, column=2, padx=8, sticky="w")
+        ).grid(row=0, column=2, padx=6, sticky="w")
+
+        ttk.Button(
+            frame_cliente, text="Consultar / Gerar Nota PDF", command=self.abrir_consulta_notas
+        ).grid(row=0, column=3, padx=6, sticky="e")
 
         # --- BLOCO 2: SELEÇÃO DO APARELHO ---
         frame_topo = ttk.LabelFrame(self, text="2. Aparelho Vendido (Digite Nome ou ID)")
@@ -58,7 +253,7 @@ class TelaVendaTelefones(ttk.Frame):
 
         # Tabela do carrinho
         colunas = ("id", "produto", "qtd", "unit", "subtotal")
-        self.tree_carrinho = ttk.Treeview(self, columns=colunas, show="headings", height=7)
+        self.tree_carrinho = ttk.Treeview(self, columns=colunas, show="headings", height=5)
         self.tree_carrinho.heading("id", text="ID")
         self.tree_carrinho.heading("produto", text="Aparelho")
         self.tree_carrinho.heading("qtd", text="Qtd")
@@ -90,8 +285,24 @@ class TelaVendaTelefones(ttk.Frame):
             frame_acoes, text="Limpar Tudo", command=self.limpar_venda
         ).pack(side="right", padx=6)
 
-        # --- BLOCO 3: PAGAMENTO E APARELHO DE ENTRADA ---
-        frame_pgto = ttk.LabelFrame(self, text="3. Pagamento e Aparelho de Entrada (Troca)")
+        # --- BLOCO 3: OBSERVAÇÃO DA NOTA (IMEI / GARANTIA) ---
+        frame_obs_nota = ttk.LabelFrame(self, text="3. Observações da Nota (IMEI, Garantia e Condições do Aparelho)")
+        frame_obs_nota.pack(fill="x", padx=10, pady=4)
+
+        self.txt_obs_nota = tk.Text(
+            frame_obs_nota,
+            height=4,
+            bg=cores["bg_input"],
+            fg=cores["fg"],
+            insertbackground=cores["fg"],
+            relief="flat",
+            font=("Arial", 9),
+        )
+        self.txt_obs_nota.pack(fill="x", padx=6, pady=6)
+        self.txt_obs_nota.insert("1.0", self.MODELO_OBS_NOTA)
+
+        # --- BLOCO 4: PAGAMENTO E APARELHO DE ENTRADA ---
+        frame_pgto = ttk.LabelFrame(self, text="4. Pagamento e Aparelho de Entrada (Troca)")
         frame_pgto.pack(fill="x", padx=10, pady=4)
 
         ttk.Label(frame_pgto, text="Forma Principal:").grid(row=0, column=0, padx=6, pady=8, sticky="w")
@@ -140,11 +351,16 @@ class TelaVendaTelefones(ttk.Frame):
         ).pack(side="right", padx=5)
 
     def atualizar_cores_tema(self):
+        cores = tema.obter_cores()
+        self.txt_obs_nota.configure(
+            bg=cores["bg_input"],
+            fg=cores["fg"],
+            insertbackground=cores["fg"],
+        )
         self.atualizar_status_pagamento()
 
     def atualizar_dados(self):
         produtos = db.listar_produtos()
-        # Oculta itens com estoque zerado da busca e da lista
         self.todas_opcoes_produtos = [
             f"{p[0]} - {p[1]} (R$ {p[3]:.2f} | Est: {p[4]})" for p in produtos if p[4] > 0
         ]
@@ -164,6 +380,17 @@ class TelaVendaTelefones(ttk.Frame):
             self.combo_clientes["values"] = [
                 c for c in self.todas_opcoes_clientes if termo in c.lower()
             ]
+
+    def ao_selecionar_cliente(self, event=None):
+        cli_txt = self.combo_clientes.get().strip()
+        if " - " in cli_txt and cli_txt.split(" - ")[0].isdigit():
+            cli_id = int(cli_txt.split(" - ")[0])
+            cli = db.obter_cliente(cli_id)
+            if cli and cli[4]:
+                obs_atual = self.txt_obs_nota.get("1.0", tk.END).strip()
+                if obs_atual == self.MODELO_OBS_NOTA.strip():
+                    self.txt_obs_nota.delete("1.0", tk.END)
+                    self.txt_obs_nota.insert("1.0", f"{self.MODELO_OBS_NOTA}\nObs. Cliente: {cli[4]}")
 
     # --- CADASTRO RÁPIDO DE CLIENTE NA HORA DA VENDA ---
     def abrir_cadastro_rapido_cliente(self):
@@ -201,15 +428,123 @@ class TelaVendaTelefones(ttk.Frame):
                 messagebox.showwarning("Aviso", "Informe o nome do cliente.", parent=modal)
                 return
             tel = ent_tel.get().strip()
-            novo_id = db.inserir_cliente(nome, tel, ent_cpf.get().strip(), ent_obs.get().strip())
+            obs = ent_obs.get().strip()
+            novo_id = db.inserir_cliente(nome, tel, ent_cpf.get().strip(), obs)
             self.atualizar_dados()
             texto_selecao = f"{novo_id} - {nome}" + (f" ({tel})" if tel else "")
             self.combo_clientes.set(texto_selecao)
+            if obs:
+                self.txt_obs_nota.delete("1.0", tk.END)
+                self.txt_obs_nota.insert("1.0", f"{self.MODELO_OBS_NOTA}\nObs. Cliente: {obs}")
             modal.destroy()
 
         ttk.Button(container, text="Salvar e Selecionar", command=salvar).grid(
             row=4, column=0, columnspan=2, pady=14
         )
+
+    # --- CONSULTA E GERAÇÃO DE NOTAS PDF ---
+    def gerar_e_abrir_nota(self, venda_id):
+        dados = db.obter_dados_nota_telefone(venda_id)
+        if not dados:
+            messagebox.showerror("Erro", "Não foi possível localizar os dados desta venda.")
+            return
+        caminho_pdf = gerar_pdf_nota_telefone(dados)
+        abrir_arquivo_pdf(caminho_pdf)
+
+    def abrir_consulta_notas(self):
+        cores = tema.obter_cores()
+        modal = tk.Toplevel(self)
+        modal.title("Consultar Vendas de Telefones e Notas PDF")
+        modal.geometry("920x480")
+        modal.configure(bg=cores["bg"])
+        modal.grab_set()
+
+        container = ttk.Frame(modal)
+        container.pack(fill="both", expand=True, padx=12, pady=10)
+
+        frame_busca = ttk.Frame(container)
+        frame_busca.pack(fill="x", pady=(0, 8))
+
+        ttk.Label(frame_busca, text="Buscar (Cliente, CPF, Telefone, Aparelho, IMEI ou Nº):").pack(side="left", padx=(0, 6))
+        ent_busca = ttk.Entry(frame_busca, width=38)
+        ent_busca.pack(side="left", padx=4)
+        ent_busca.focus()
+
+        colunas = ("id", "data", "cliente", "cpf", "telefone", "produto", "total", "pagamento")
+        tree = ttk.Treeview(container, columns=colunas, show="headings", height=13)
+        tree.heading("id", text="Nº")
+        tree.heading("data", text="Data / Hora")
+        tree.heading("cliente", text="Cliente")
+        tree.heading("cpf", text="CPF")
+        tree.heading("telefone", text="Telefone")
+        tree.heading("produto", text="Aparelho")
+        tree.heading("total", text="Total")
+        tree.heading("pagamento", text="Pagamento")
+
+        tree.column("id", width=45)
+        tree.column("data", width=110)
+        tree.column("cliente", width=170)
+        tree.column("cpf", width=105)
+        tree.column("telefone", width=105)
+        tree.column("produto", width=170)
+        tree.column("total", width=85)
+        tree.column("pagamento", width=110)
+        tree.pack(fill="both", expand=True, pady=4)
+
+        def carregar_lista(event=None):
+            for item in tree.get_children():
+                tree.delete(item)
+            vendas = db.listar_vendas_telefone(ent_busca.get())
+            for v in vendas:
+                tree.insert(
+                    "",
+                    tk.END,
+                    values=(v[0], v[1], v[2], v[3], v[4], v[5], f"R$ {v[7]:.2f}", v[8]),
+                )
+
+        ent_busca.bind("<KeyRelease>", carregar_lista)
+        carregar_lista()
+
+        def abrir_selecionada(event=None):
+            sel = tree.selection()
+            if not sel:
+                messagebox.showwarning("Aviso", "Selecione uma venda na lista para gerar/abrir a nota.", parent=modal)
+                return
+            venda_id = int(tree.item(sel[0], "values")[0])
+            self.gerar_e_abrir_nota(venda_id)
+
+        def ver_detalhes():
+            sel = tree.selection()
+            if not sel:
+                messagebox.showwarning("Aviso", "Selecione uma venda na lista.", parent=modal)
+                return
+            venda_id = int(tree.item(sel[0], "values")[0])
+            dados = db.obter_dados_nota_telefone(venda_id)
+            if not dados:
+                return
+            itens_txt = "\n".join(f"• {i['produto']} ({i['qtd']}x) - R$ {i['subtotal']:.2f}" for i in dados["itens"])
+            troca_txt = dados["troca_descricao"] if dados["troca_descricao"] else "Não houve"
+            obs_txt = dados["observacao_nota"] or dados["cliente_obs"] or "-"
+            msg = (
+                f"Venda Nº: {dados['numero_venda']}  |  Data: {dados['data_compra']}\n"
+                f"Cliente: {dados['cliente_nome']}\n"
+                f"CPF: {dados['cliente_cpf']}  |  Tel: {dados['cliente_telefone']}\n\n"
+                f"Itens:\n{itens_txt}\n\n"
+                f"Total: R$ {dados['valor_total']:.2f} ({dados['forma_pagamento']})\n"
+                f"Troca: {troca_txt}\n\n"
+                f"Observação / IMEI / Garantia:\n{obs_txt}"
+            )
+            messagebox.showinfo(f"Detalhes da Venda #{venda_id}", msg, parent=modal)
+
+        tree.bind("<Double-1>", abrir_selecionada)
+
+        frame_rodape_modal = ttk.Frame(container)
+        frame_rodape_modal.pack(fill="x", pady=(8, 0))
+
+        ttk.Button(frame_rodape_modal, text="Ver Detalhes", command=ver_detalhes).pack(side="left")
+        ttk.Button(
+            frame_rodape_modal, text="Gerar / Abrir Nota PDF", command=abrir_selecionada
+        ).pack(side="right")
 
     # --- BUSCA DE APARELHOS SEM TRAVAR DIGITAÇÃO ---
     def ao_clicar_combobox(self, event=None):
@@ -733,6 +1068,8 @@ class TelaVendaTelefones(ttk.Frame):
         self.pagamentos_definidos = None
         self.aparelho_troca = None
         self.entry_recebido.delete(0, tk.END)
+        self.txt_obs_nota.delete("1.0", tk.END)
+        self.txt_obs_nota.insert("1.0", self.MODELO_OBS_NOTA)
         self.atualizar_carrinho()
 
     def finalizar_venda(self):
@@ -777,12 +1114,15 @@ class TelaVendaTelefones(ttk.Frame):
         else:
             pagamentos_para_salvar = {forma_pgto: self.total_atual}
 
-        db.registrar_venda_telefone(
+        observacao_nota = self.txt_obs_nota.get("1.0", tk.END).strip()
+
+        venda_id = db.registrar_venda_telefone(
             itens_carrinho=self.carrinho,
             pagamentos=pagamentos_para_salvar,
             cliente_id=cliente_id,
             cliente_nome=cliente_nome,
             aparelho_troca=self.aparelho_troca,
+            observacao_nota=observacao_nota,
         )
 
         msg_extra = ""
@@ -796,4 +1136,11 @@ class TelaVendaTelefones(ttk.Frame):
         self.limpar_venda()
         self.combo_clientes.set("")
         self.atualizar_dados()
-        messagebox.showinfo("Venda Concluída", f"Venda registrada para {cliente_nome}!{msg_extra}")
+
+        gerar_agora = messagebox.askyesno(
+            "Venda Concluída",
+            f"Venda Nº {venda_id} registrada para {cliente_nome}!{msg_extra}\n\n"
+            "Deseja gerar e abrir a Nota / Termo de Garantia em PDF agora?",
+        )
+        if gerar_agora and venda_id:
+            self.gerar_e_abrir_nota(venda_id)

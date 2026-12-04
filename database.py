@@ -1,21 +1,19 @@
-import os
-import sys
-import uuid
 import sqlite3
+import uuid
+from datetime import datetime
 
-if getattr(sys, "frozen", False):
-    PASTA_BASE = os.path.dirname(sys.executable)
-else:
-    PASTA_BASE = os.path.dirname(os.path.abspath(__file__))
+DB_NAME = "caixa_loja.db"
 
-DB_NAME = os.path.join(PASTA_BASE, "caixa_loja.db")
 
 def conectar():
-    return sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME)
+    return conn
+
 
 def inicializar_banco():
     conn = conectar()
     cursor = conn.cursor()
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS produtos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -25,6 +23,7 @@ def inicializar_banco():
             estoque INTEGER NOT NULL
         )
     """)
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS clientes (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -35,6 +34,7 @@ def inicializar_banco():
             data_cadastro TIMESTAMP DEFAULT (datetime('now', 'localtime'))
         )
     """)
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS vendas (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -51,22 +51,10 @@ def inicializar_banco():
             cliente_nome TEXT,
             troca_produto_id INTEGER,
             troca_descricao TEXT,
-            troca_valor REAL DEFAULT 0
+            troca_valor REAL DEFAULT 0,
+            observacao_nota TEXT DEFAULT ''
         )
     """)
-    for coluna_sql in (
-        "ALTER TABLE vendas ADD COLUMN detalhado INTEGER DEFAULT 0",
-        "ALTER TABLE vendas ADD COLUMN grupo_id TEXT",
-        "ALTER TABLE vendas ADD COLUMN cliente_id INTEGER",
-        "ALTER TABLE vendas ADD COLUMN cliente_nome TEXT",
-        "ALTER TABLE vendas ADD COLUMN troca_produto_id INTEGER",
-        "ALTER TABLE vendas ADD COLUMN troca_descricao TEXT",
-        "ALTER TABLE vendas ADD COLUMN troca_valor REAL DEFAULT 0",
-    ):
-        try:
-            cursor.execute(coluna_sql)
-        except sqlite3.OperationalError:
-            pass
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS venda_pagamentos (
@@ -77,10 +65,6 @@ def inicializar_banco():
             grupo_id TEXT
         )
     """)
-    try:
-        cursor.execute("ALTER TABLE venda_pagamentos ADD COLUMN grupo_id TEXT")
-    except sqlite3.OperationalError:
-        pass
 
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS caixa_diario (
@@ -92,6 +76,7 @@ def inicializar_banco():
             observacao TEXT
         )
     """)
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS movimentacoes_caixa (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,46 +86,146 @@ def inicializar_banco():
             data TIMESTAMP DEFAULT (datetime('now', 'localtime'))
         )
     """)
+
+    # Migração segura para bancos já existentes
+    cursor.execute("PRAGMA table_info(vendas)")
+    colunas_vendas = {row[1] for row in cursor.fetchall()}
+    colunas_extras = {
+        "detalhado": "INTEGER DEFAULT 0",
+        "grupo_id": "TEXT",
+        "cliente_id": "INTEGER",
+        "cliente_nome": "TEXT",
+        "troca_produto_id": "INTEGER",
+        "troca_descricao": "TEXT",
+        "troca_valor": "REAL DEFAULT 0",
+        "observacao_nota": "TEXT DEFAULT ''",
+    }
+    for col, tipo_sql in colunas_extras.items():
+        if col not in colunas_vendas:
+            cursor.execute(f"ALTER TABLE vendas ADD COLUMN {col} {tipo_sql}")
+
+    cursor.execute("PRAGMA table_info(venda_pagamentos)")
+    colunas_pgto = {row[1] for row in cursor.fetchall()}
+    if "grupo_id" not in colunas_pgto:
+        cursor.execute("ALTER TABLE venda_pagamentos ADD COLUMN grupo_id TEXT")
+
     conn.commit()
     conn.close()
 
-# --- OPERAÇÕES DE CLIENTES ---
+
+# ==============================================================================
+# PRODUTOS
+# ==============================================================================
+def listar_produtos(filtro=""):
+    conn = conectar()
+    cursor = conn.cursor()
+    if filtro:
+        termo = f"%{filtro}%"
+        cursor.execute(
+            "SELECT id, nome, preco_custo, preco_venda, estoque FROM produtos WHERE nome LIKE ? OR CAST(id AS TEXT) LIKE ?",
+            (termo, termo),
+        )
+    else:
+        cursor.execute("SELECT id, nome, preco_custo, preco_venda, estoque FROM produtos")
+    dados = cursor.fetchall()
+    conn.close()
+    return dados
+
+
+def obter_produto(prod_id):
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, nome, preco_custo, preco_venda, estoque FROM produtos WHERE id = ?",
+        (prod_id,),
+    )
+    dado = cursor.fetchone()
+    conn.close()
+    return dado
+
+
+def inserir_produto(nome, preco_custo, preco_venda, estoque):
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT INTO produtos (nome, preco_custo, preco_venda, estoque) VALUES (?, ?, ?, ?)",
+        (nome, preco_custo, preco_venda, estoque),
+    )
+    novo_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return novo_id
+
+
+def atualizar_produto(prod_id, nome, preco_custo, preco_venda, estoque):
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE produtos SET nome = ?, preco_custo = ?, preco_venda = ?, estoque = ? WHERE id = ?",
+        (nome, preco_custo, preco_venda, estoque, prod_id),
+    )
+    conn.commit()
+    conn.close()
+
+
+def excluir_produto(prod_id):
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM produtos WHERE id = ?", (prod_id,))
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# CLIENTES
+# ==============================================================================
 def listar_clientes(filtro=""):
     conn = conectar()
     cursor = conn.cursor()
     if filtro:
-        like = f"%{filtro}%"
+        termo = f"%{filtro}%"
         cursor.execute(
-            """SELECT id, nome, COALESCE(telefone, ''), COALESCE(cpf, ''),
-                      COALESCE(observacoes, ''), strftime('%d/%m/%Y', data_cadastro)
-               FROM clientes
-               WHERE nome LIKE ? OR telefone LIKE ? OR cpf LIKE ?
-               ORDER BY nome""",
-            (like, like, like),
+            """
+            SELECT id, nome, COALESCE(telefone, ''), COALESCE(cpf, ''), COALESCE(observacoes, ''),
+                   strftime('%d/%m/%Y %H:%M', data_cadastro)
+            FROM clientes
+            WHERE nome LIKE ? OR COALESCE(telefone, '') LIKE ? OR COALESCE(cpf, '') LIKE ?
+            ORDER BY nome ASC
+            """,
+            (termo, termo, termo),
         )
     else:
         cursor.execute(
-            """SELECT id, nome, COALESCE(telefone, ''), COALESCE(cpf, ''),
-                      COALESCE(observacoes, ''), strftime('%d/%m/%Y', data_cadastro)
-               FROM clientes
-               ORDER BY nome"""
+            """
+            SELECT id, nome, COALESCE(telefone, ''), COALESCE(cpf, ''), COALESCE(observacoes, ''),
+                   strftime('%d/%m/%Y %H:%M', data_cadastro)
+            FROM clientes
+            ORDER BY nome ASC
+            """
         )
     dados = cursor.fetchall()
     conn.close()
     return dados
 
+
 def obter_cliente(cliente_id):
     conn = conectar()
     cursor = conn.cursor()
     cursor.execute(
-        "SELECT id, nome, COALESCE(telefone, ''), COALESCE(cpf, ''), COALESCE(observacoes, '') FROM clientes WHERE id = ?",
+        """
+        SELECT id, nome, COALESCE(telefone, ''), COALESCE(cpf, ''), COALESCE(observacoes, ''),
+               strftime('%d/%m/%Y %H:%M', data_cadastro)
+        FROM clientes
+        WHERE id = ?
+        """,
         (cliente_id,),
     )
     dado = cursor.fetchone()
     conn.close()
     return dado
 
-def inserir_cliente(nome, telefone, cpf, observacoes):
+
+def inserir_cliente(nome, telefone="", cpf="", observacoes=""):
     conn = conectar()
     cursor = conn.cursor()
     cursor.execute(
@@ -152,7 +237,8 @@ def inserir_cliente(nome, telefone, cpf, observacoes):
     conn.close()
     return novo_id
 
-def atualizar_cliente(cliente_id, nome, telefone, cpf, observacoes):
+
+def atualizar_cliente(cliente_id, nome, telefone="", cpf="", observacoes=""):
     conn = conectar()
     cursor = conn.cursor()
     cursor.execute(
@@ -162,6 +248,7 @@ def atualizar_cliente(cliente_id, nome, telefone, cpf, observacoes):
     conn.commit()
     conn.close()
 
+
 def excluir_cliente(cliente_id):
     conn = conectar()
     cursor = conn.cursor()
@@ -169,332 +256,477 @@ def excluir_cliente(cliente_id):
     conn.commit()
     conn.close()
 
+
 def listar_compras_cliente(cliente_id):
     conn = conectar()
     cursor = conn.cursor()
     cursor.execute(
-        """SELECT id, strftime('%d/%m/%Y %H:%M', data), produto_nome, quantidade,
-                  total_venda, forma_pagamento, COALESCE(troca_descricao, '')
-           FROM vendas
-           WHERE cliente_id = ?
-           ORDER BY id DESC""",
+        """
+        SELECT id, strftime('%d/%m/%Y %H:%M', data), produto_nome, quantidade,
+               total_venda, forma_pagamento, COALESCE(troca_descricao, '')
+        FROM vendas
+        WHERE cliente_id = ?
+        ORDER BY id DESC
+        """,
         (cliente_id,),
     )
     dados = cursor.fetchall()
     conn.close()
     return dados
 
-# --- OPERAÇÕES DE PRODUTOS ---
-def listar_produtos(filtro=""):
-    conn = conectar()
-    cursor = conn.cursor()
-    if filtro:
-        cursor.execute(
-            "SELECT id, nome, preco_custo, preco_venda, estoque FROM produtos WHERE nome LIKE ? ORDER BY nome",
-            (f"%{filtro}%",)
-        )
-    else:
-        cursor.execute("SELECT id, nome, preco_custo, preco_venda, estoque FROM produtos ORDER BY nome")
-    dados = cursor.fetchall()
-    conn.close()
-    return dados
 
-def obter_produto(prod_id):
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, nome, preco_custo, preco_venda, estoque FROM produtos WHERE id = ?", (prod_id,))
-    dado = cursor.fetchone()
-    conn.close()
-    return dado
-
-def inserir_produto(nome, custo, venda, estoque):
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO produtos (nome, preco_custo, preco_venda, estoque) VALUES (?, ?, ?, ?)",
-        (nome, custo, venda, estoque)
-    )
-    conn.commit()
-    conn.close()
-
-def atualizar_produto(prod_id, nome, custo, venda, estoque):
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute(
-        """UPDATE produtos 
-           SET nome = ?, preco_custo = ?, preco_venda = ?, estoque = ? 
-           WHERE id = ?""",
-        (nome, custo, venda, estoque, prod_id)
-    )
-    conn.commit()
-    conn.close()
-
-def excluir_produto(prod_id):
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM produtos WHERE id = ?", (prod_id,))
-    conn.commit()
-    conn.close()
-
-def obter_resumo_estoque():
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT COALESCE(SUM(preco_custo * estoque), 0),
-               COALESCE(SUM(estoque), 0)
-        FROM produtos
-    """)
-    resumo = cursor.fetchone()
-    conn.close()
-    return resumo
-
-# --- OPERAÇÕES DE VENDAS (GERAL, TELEFONES E CANCELAMENTO) ---
+# ==============================================================================
+# VENDAS (PDV GERAL E VENDA DE TELEFONES)
+# ==============================================================================
 def registrar_venda(itens_carrinho, pagamentos):
     conn = conectar()
     cursor = conn.cursor()
+    grupo_id = str(uuid.uuid4())
+    eh_mista = len(pagamentos) > 1
 
-    grupo_id = uuid.uuid4().hex
-    formas_usadas = [forma for forma, valor in pagamentos.items() if valor > 0]
-    if len(formas_usadas) == 1:
-        descricao_pgto = formas_usadas[0]
+    if eh_mista:
+        forma_resumo = "Misto (" + " + ".join(f"{k}: R$ {v:.2f}" for k, v in pagamentos.items()) + ")"
     else:
-        descricao_pgto = "Misto (" + " + ".join(formas_usadas) + ")"
+        forma_resumo = next(iter(pagamentos.keys()))
 
     for item in itens_carrinho:
         cursor.execute(
-            "UPDATE produtos SET estoque = estoque - ? WHERE id = ?",
-            (item["qtd"], item["id"])
-        )
-        cursor.execute(
-            """INSERT INTO vendas 
-               (produto_id, produto_nome, quantidade, total_venda, lucro_total, forma_pagamento, detalhado, grupo_id) 
-               VALUES (?, ?, ?, ?, ?, ?, 1, ?)""",
-            (item["id"], item["nome"], item["qtd"], item["subtotal"], item["lucro"], descricao_pgto, grupo_id)
-        )
-
-    for forma, valor in pagamentos.items():
-        if valor > 0:
-            cursor.execute(
-                "INSERT INTO venda_pagamentos (forma_pagamento, valor, grupo_id) VALUES (?, ?, ?)",
-                (forma, round(valor, 2), grupo_id)
+            """
+            INSERT INTO vendas (
+                produto_id, produto_nome, quantidade, total_venda, lucro_total,
+                forma_pagamento, detalhado, grupo_id
             )
-
-    conn.commit()
-    conn.close()
-
-def registrar_venda_telefone(itens_carrinho, pagamentos, cliente_id, cliente_nome, aparelho_troca=None):
-    conn = conectar()
-    cursor = conn.cursor()
-
-    grupo_id = uuid.uuid4().hex
-    troca_prod_id = None
-    troca_desc = ""
-    troca_val = 0.0
-
-    if aparelho_troca and aparelho_troca["valor"] > 0:
-        troca_val = round(aparelho_troca["valor"], 2)
-        venda_sugerida = round(troca_val * 1.10, 2)
-        troca_desc = f"{aparelho_troca['nome']} (R$ {troca_val:.2f})"
-
-        cursor.execute(
-            "INSERT INTO produtos (nome, preco_custo, preco_venda, estoque) VALUES (?, ?, ?, 1)",
-            (aparelho_troca["nome"], troca_val, venda_sugerida),
-        )
-        troca_prod_id = cursor.lastrowid
-
-    partes_pgto = []
-    if troca_val > 0:
-        partes_pgto.append(f"Entrada: {aparelho_troca['nome']}")
-    for forma, valor in pagamentos.items():
-        if valor > 0:
-            partes_pgto.append(forma)
-
-    if len(partes_pgto) == 1:
-        descricao_pgto = partes_pgto[0]
-    else:
-        descricao_pgto = "Misto (" + " + ".join(partes_pgto) + ")"
-
-    for item in itens_carrinho:
-        cursor.execute(
-            "UPDATE produtos SET estoque = estoque - ? WHERE id = ?",
-            (item["qtd"], item["id"]),
-        )
-        cursor.execute(
-            """INSERT INTO vendas 
-               (produto_id, produto_nome, quantidade, total_venda, lucro_total, forma_pagamento,
-                detalhado, grupo_id, cliente_id, cliente_nome, troca_produto_id, troca_descricao, troca_valor) 
-               VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)""",
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
             (
                 item["id"],
                 item["nome"],
                 item["qtd"],
                 item["subtotal"],
                 item["lucro"],
-                descricao_pgto,
+                forma_resumo,
                 grupo_id,
-                cliente_id,
-                cliente_nome,
-                troca_prod_id,
-                troca_desc,
-                troca_val,
             ),
+        )
+        cursor.execute(
+            "UPDATE produtos SET estoque = estoque - ? WHERE id = ?",
+            (item["qtd"], item["id"]),
         )
 
     for forma, valor in pagamentos.items():
         if valor > 0:
             cursor.execute(
                 "INSERT INTO venda_pagamentos (forma_pagamento, valor, grupo_id) VALUES (?, ?, ?)",
-                (forma, round(valor, 2), grupo_id),
+                (forma, valor, grupo_id),
             )
 
     conn.commit()
     conn.close()
+    return grupo_id
 
-def obter_detalhes_cancelamento(venda_id):
+
+def registrar_venda_telefone(
+    itens_carrinho,
+    pagamentos,
+    cliente_id,
+    cliente_nome,
+    aparelho_troca=None,
+    observacao_nota="",
+):
     conn = conectar()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT id, produto_id, produto_nome, quantidade, total_venda, forma_pagamento, data,
-               COALESCE(detalhado, 0), grupo_id, COALESCE(cliente_nome, ''),
-               troca_produto_id, COALESCE(troca_descricao, ''), COALESCE(troca_valor, 0)
-        FROM vendas
-        WHERE id = ?
-    """, (venda_id,))
-    venda = cursor.fetchone()
-    if not venda:
-        conn.close()
-        return None
+    grupo_id = str(uuid.uuid4())
 
-    (
-        _,
-        prod_id,
-        prod_nome,
-        qtd,
-        total_venda,
-        forma_pgto,
-        data_venda,
-        detalhado,
-        grupo_id,
-        cliente_nome,
-        troca_prod_id,
-        troca_desc,
-        troca_val,
-    ) = venda
+    troca_prod_id = None
+    troca_desc = ""
+    troca_val = 0.0
 
-    eh_mista = forma_pgto.startswith("Misto") or (troca_prod_id is not None)
+    if aparelho_troca and aparelho_troca.get("valor", 0) > 0:
+        troca_nome = aparelho_troca["nome"].strip()
+        troca_val = round(float(aparelho_troca["valor"]), 2)
+        preco_revenda = round(troca_val * 1.10, 2)
 
-    if eh_mista:
-        if grupo_id:
-            cursor.execute(
-                "SELECT id, produto_id, produto_nome, quantidade, total_venda FROM vendas WHERE grupo_id = ?",
-                (grupo_id,),
-            )
-            itens = cursor.fetchall()
-            cursor.execute(
-                "SELECT forma_pagamento, valor FROM venda_pagamentos WHERE grupo_id = ?",
-                (grupo_id,),
-            )
-            pagamentos = cursor.fetchall()
-        else:
-            cursor.execute(
-                "SELECT id, produto_id, produto_nome, quantidade, total_venda FROM vendas WHERE data = ? AND forma_pagamento = ?",
-                (data_venda, forma_pgto),
-            )
-            itens = cursor.fetchall()
-            cursor.execute(
-                "SELECT forma_pagamento, valor FROM venda_pagamentos WHERE data = ?",
-                (data_venda,),
-            )
-            pagamentos = cursor.fetchall()
-    else:
-        itens = [(venda_id, prod_id, prod_nome, qtd, total_venda)]
-        pagamentos = [(forma_pgto, total_venda)]
-
-    conn.close()
-    return {
-        "eh_mista": eh_mista,
-        "grupo_id": grupo_id,
-        "data": data_venda,
-        "forma_pagamento": forma_pgto,
-        "detalhado": detalhado,
-        "cliente_nome": cliente_nome,
-        "troca_produto_id": troca_prod_id,
-        "troca_descricao": troca_desc,
-        "troca_valor": troca_val,
-        "itens": itens,
-        "pagamentos": pagamentos,
-    }
-
-def cancelar_venda(venda_id):
-    detalhes = obter_detalhes_cancelamento(venda_id)
-    if not detalhes:
-        return False
-
-    conn = conectar()
-    cursor = conn.cursor()
-
-    for item_id, prod_id, _, qtd, _ in detalhes["itens"]:
-        if prod_id is not None:
-            cursor.execute("UPDATE produtos SET estoque = estoque + ? WHERE id = ?", (qtd, prod_id))
-        cursor.execute("DELETE FROM vendas WHERE id = ?", (item_id,))
-
-    if detalhes["troca_produto_id"] is not None:
-        cursor.execute("DELETE FROM produtos WHERE id = ?", (detalhes["troca_produto_id"],))
-
-    if detalhes["eh_mista"]:
-        if detalhes["grupo_id"]:
-            cursor.execute("DELETE FROM venda_pagamentos WHERE grupo_id = ?", (detalhes["grupo_id"],))
-        else:
-            cursor.execute("DELETE FROM venda_pagamentos WHERE data = ?", (detalhes["data"],))
-    elif detalhes["detalhado"] == 1 and detalhes["pagamentos"]:
-        forma_pgto, total_venda = detalhes["pagamentos"][0]
         cursor.execute(
-            "INSERT INTO venda_pagamentos (forma_pagamento, valor, data) VALUES (?, ?, ?)",
-            (forma_pgto, round(-total_venda, 2), detalhes["data"]),
+            "INSERT INTO produtos (nome, preco_custo, preco_venda, estoque) VALUES (?, ?, ?, 1)",
+            (troca_nome, troca_val, preco_revenda),
+        )
+        troca_prod_id = cursor.lastrowid
+        troca_desc = f"{troca_nome} (Entrada: R$ {troca_val:.2f})"
+
+    partes_pgto = []
+    if troca_val > 0:
+        partes_pgto.append(f"Entrada: R$ {troca_val:.2f}")
+    for k, v in pagamentos.items():
+        if v > 0:
+            partes_pgto.append(f"{k}: R$ {v:.2f}")
+
+    if len(partes_pgto) == 1 and troca_val == 0:
+        forma_resumo = next(iter(pagamentos.keys()))
+    else:
+        forma_resumo = " | ".join(partes_pgto)
+
+    primeiro_venda_id = None
+    for idx, item in enumerate(itens_carrinho):
+        cursor.execute(
+            """
+            INSERT INTO vendas (
+                produto_id, produto_nome, quantidade, total_venda, lucro_total,
+                forma_pagamento, detalhado, grupo_id, cliente_id, cliente_nome,
+                troca_produto_id, troca_descricao, troca_valor, observacao_nota
+            )
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                item["id"],
+                item["nome"],
+                item["qtd"],
+                item["subtotal"],
+                item["lucro"],
+                forma_resumo,
+                grupo_id,
+                cliente_id,
+                cliente_nome,
+                troca_prod_id if idx == 0 else None,
+                troca_desc if idx == 0 else "",
+                troca_val if idx == 0 else 0.0,
+                observacao_nota.strip(),
+            ),
+        )
+        if primeiro_venda_id is None:
+            primeiro_venda_id = cursor.lastrowid
+
+        cursor.execute(
+            "UPDATE produtos SET estoque = estoque - ? WHERE id = ?",
+            (item["qtd"], item["id"]),
         )
 
+    for forma, valor in pagamentos.items():
+        if valor > 0:
+            cursor.execute(
+                "INSERT INTO venda_pagamentos (forma_pagamento, valor, grupo_id) VALUES (?, ?, ?)",
+                (forma, valor, grupo_id),
+            )
+
     conn.commit()
     conn.close()
-    return True
+    return primeiro_venda_id
 
-def listar_vendas():
+
+def listar_vendas_telefone(filtro=""):
     conn = conectar()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT id, strftime('%d/%m/%Y %H:%M', data), produto_nome, quantidade,
-               (total_venda - lucro_total) AS custo_total,
-               total_venda, lucro_total, forma_pagamento, COALESCE(cliente_nome, '-')
-        FROM vendas
-        ORDER BY id DESC
-    """)
+    termo = f"%{filtro.strip()}%"
+    cursor.execute(
+        """
+        SELECT
+            v.id,
+            strftime('%d/%m/%Y %H:%M', v.data),
+            COALESCE(c.nome, v.cliente_nome, 'Cliente não identificado'),
+            COALESCE(c.cpf, ''),
+            COALESCE(c.telefone, ''),
+            v.produto_nome,
+            v.quantidade,
+            v.total_venda,
+            v.forma_pagamento,
+            COALESCE(v.troca_descricao, ''),
+            COALESCE(v.observacao_nota, '')
+        FROM vendas v
+        LEFT JOIN clientes c ON v.cliente_id = c.id
+        WHERE v.cliente_id IS NOT NULL
+          AND (
+              COALESCE(c.nome, v.cliente_nome, '') LIKE ?
+              OR COALESCE(c.cpf, '') LIKE ?
+              OR COALESCE(c.telefone, '') LIKE ?
+              OR v.produto_nome LIKE ?
+              OR COALESCE(v.observacao_nota, '') LIKE ?
+              OR CAST(v.id AS TEXT) LIKE ?
+          )
+        ORDER BY v.id DESC
+        """,
+        (termo, termo, termo, termo, termo, termo),
+    )
     dados = cursor.fetchall()
     conn.close()
     return dados
 
-def obter_resumo_financeiro():
+
+def obter_dados_nota_telefone(venda_id):
     conn = conectar()
     cursor = conn.cursor()
-    cursor.execute("""
-        SELECT COALESCE(SUM(total_venda), 0),
-               COALESCE(SUM(total_venda - lucro_total), 0),
-               COALESCE(SUM(lucro_total), 0),
-               COUNT(id)
-        FROM vendas
-    """)
-    resumo = cursor.fetchone()
-    conn.close()
-    return resumo
+    cursor.execute(
+        """
+        SELECT
+            v.id,
+            strftime('%d/%m/%Y %H:%M', v.data) AS data_compra,
+            v.grupo_id,
+            v.produto_nome,
+            v.quantidade,
+            v.total_venda,
+            v.forma_pagamento,
+            COALESCE(v.troca_descricao, '') AS troca_descricao,
+            COALESCE(v.troca_valor, 0) AS troca_valor,
+            COALESCE(v.observacao_nota, '') AS observacao_nota,
+            COALESCE(c.nome, v.cliente_nome, 'Não informado') AS cliente_nome,
+            COALESCE(c.cpf, 'Não informado') AS cliente_cpf,
+            COALESCE(c.telefone, 'Não informado') AS cliente_telefone,
+            COALESCE(c.observacoes, '') AS cliente_obs
+        FROM vendas v
+        LEFT JOIN clientes c ON v.cliente_id = c.id
+        WHERE v.id = ?
+        """,
+        (venda_id,),
+    )
+    row = cursor.fetchone()
+    if not row:
+        conn.close()
+        return None
 
-# --- SUPRIMENTO E SANGRIA (DINHEIRO) ---
+    grupo_id = row[2]
+    itens = []
+    total_geral = 0.0
+
+    if grupo_id:
+        cursor.execute(
+            """
+            SELECT produto_nome, quantidade, total_venda
+            FROM vendas
+            WHERE grupo_id = ?
+            ORDER BY id ASC
+            """,
+            (grupo_id,),
+        )
+        for item_row in cursor.fetchall():
+            itens.append({
+                "produto": item_row[0],
+                "qtd": item_row[1],
+                "subtotal": float(item_row[2]),
+            })
+            total_geral += float(item_row[2])
+    else:
+        itens.append({
+            "produto": row[3],
+            "qtd": row[4],
+            "subtotal": float(row[5]),
+        })
+        total_geral = float(row[5])
+
+    conn.close()
+
+    return {
+        "numero_venda": row[0],
+        "data_compra": row[1],
+        "itens": itens,
+        "produto_principal": row[3],
+        "valor_total": round(total_geral, 2),
+        "forma_pagamento": row[6],
+        "troca_descricao": row[7],
+        "troca_valor": float(row[8] or 0.0),
+        "observacao_nota": row[9],
+        "cliente_nome": row[10],
+        "cliente_cpf": row[11],
+        "cliente_telefone": row[12],
+        "cliente_obs": row[13],
+    }
+
+
+def listar_vendas():
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT
+            id,
+            strftime('%d/%m/%Y %H:%M', data),
+            produto_nome,
+            quantidade,
+            ROUND(total_venda - lucro_total, 2) AS custo_total,
+            total_venda,
+            lucro_total,
+            forma_pagamento,
+            COALESCE(cliente_nome, '-')
+        FROM vendas
+        ORDER BY id DESC
+        """
+    )
+    dados = cursor.fetchall()
+    conn.close()
+    return dados
+
+
+def obter_detalhes_cancelamento(venda_id):
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT id, produto_id, produto_nome, quantidade, total_venda, forma_pagamento,
+               grupo_id, cliente_nome, troca_produto_id, troca_descricao
+        FROM vendas
+        WHERE id = ?
+        """,
+        (venda_id,),
+    )
+    alvo = cursor.fetchone()
+    if not alvo:
+        conn.close()
+        return None
+
+    grupo_id = alvo[6]
+    if grupo_id:
+        cursor.execute(
+            "SELECT id, produto_id, produto_nome, quantidade, total_venda FROM vendas WHERE grupo_id = ?",
+            (grupo_id,),
+        )
+        itens = cursor.fetchall()
+        cursor.execute(
+            "SELECT forma_pagamento, valor FROM venda_pagamentos WHERE grupo_id = ?",
+            (grupo_id,),
+        )
+        pagamentos = cursor.fetchall()
+    else:
+        itens = [(alvo[0], alvo[1], alvo[2], alvo[3], alvo[4])]
+        pagamentos = [(alvo[5], alvo[4])]
+
+    conn.close()
+    eh_mista = len(itens) > 1 or len(pagamentos) > 1 or bool(alvo[9])
+    return {
+        "eh_mista": eh_mista,
+        "itens": itens,
+        "pagamentos": pagamentos,
+        "forma_pagamento": alvo[5],
+        "cliente_nome": alvo[7],
+        "troca_produto_id": alvo[8],
+        "troca_descricao": alvo[9],
+    }
+
+
+def cancelar_venda(venda_id):
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT grupo_id, produto_id, quantidade, troca_produto_id FROM vendas WHERE id = ?",
+        (venda_id,),
+    )
+    alvo = cursor.fetchone()
+    if not alvo:
+        conn.close()
+        return
+
+    grupo_id, prod_id, qtd, troca_prod_id = alvo
+
+    if grupo_id:
+        cursor.execute("SELECT produto_id, quantidade, troca_produto_id FROM vendas WHERE grupo_id = ?", (grupo_id,))
+        linhas = cursor.fetchall()
+        for p_id, q, t_id in linhas:
+            if p_id:
+                cursor.execute("UPDATE produtos SET estoque = estoque + ? WHERE id = ?", (q, p_id))
+            if t_id:
+                cursor.execute("DELETE FROM produtos WHERE id = ?", (t_id,))
+        cursor.execute("DELETE FROM venda_pagamentos WHERE grupo_id = ?", (grupo_id,))
+        cursor.execute("DELETE FROM vendas WHERE grupo_id = ?", (grupo_id,))
+    else:
+        if prod_id:
+            cursor.execute("UPDATE produtos SET estoque = estoque + ? WHERE id = ?", (qtd, prod_id))
+        if troca_prod_id:
+            cursor.execute("DELETE FROM produtos WHERE id = ?", (troca_prod_id,))
+        cursor.execute("DELETE FROM vendas WHERE id = ?", (venda_id,))
+
+    conn.commit()
+    conn.close()
+
+
+# ==============================================================================
+# CAIXA DIÁRIO E RELATÓRIOS
+# ==============================================================================
+def obter_caixa_hoje():
+    hoje_iso = datetime.now().strftime("%Y-%m-%d")
+    hoje_br = datetime.now().strftime("%d/%m/%Y")
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, data_dia, valor_abertura, valor_fechamento, status, COALESCE(observacao, '') FROM caixa_diario WHERE data_dia IN (?, ?)",
+        (hoje_iso, hoje_br),
+    )
+    row = cursor.fetchone()
+    conn.close()
+    return row
+
+
+def obter_ultimo_fechamento():
+    hoje_iso = datetime.now().strftime("%Y-%m-%d")
+    hoje_br = datetime.now().strftime("%d/%m/%Y")
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        SELECT valor_fechamento, data_dia
+        FROM caixa_diario
+        WHERE valor_fechamento IS NOT NULL AND data_dia NOT IN (?, ?)
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (hoje_iso, hoje_br),
+    )
+    row = cursor.fetchone()
+    conn.close()
+    if row:
+        return float(row[0]), row[1]
+    return 0.0, None
+
+
+def abrir_caixa_hoje(valor_abertura):
+    hoje_iso = datetime.now().strftime("%Y-%m-%d")
+    caixa = obter_caixa_hoje()
+    conn = conectar()
+    cursor = conn.cursor()
+    if caixa:
+        cursor.execute(
+            "UPDATE caixa_diario SET valor_abertura = ?, status = 'ABERTO' WHERE id = ?",
+            (valor_abertura, caixa[0]),
+        )
+    else:
+        cursor.execute(
+            "INSERT INTO caixa_diario (data_dia, valor_abertura, status, observacao) VALUES (?, ?, 'ABERTO', '')",
+            (hoje_iso, valor_abertura),
+        )
+    conn.commit()
+    conn.close()
+
+
+def fechar_caixa_hoje(valor_fechamento, observacao=""):
+    caixa = obter_caixa_hoje()
+    if not caixa:
+        return
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "UPDATE caixa_diario SET valor_fechamento = ?, status = 'FECHADO', observacao = ? WHERE id = ?",
+        (valor_fechamento, observacao, caixa[0]),
+    )
+    conn.commit()
+    conn.close()
+
+
 def registrar_movimentacao_caixa(tipo, descricao, valor):
     conn = conectar()
     cursor = conn.cursor()
     cursor.execute(
         "INSERT INTO movimentacoes_caixa (tipo, descricao, valor) VALUES (?, ?, ?)",
-        (tipo, descricao, round(valor, 2))
+        (tipo, descricao, valor),
     )
     conn.commit()
     conn.close()
+
+
+def listar_movimentacoes_caixa():
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT id, strftime('%d/%m/%Y %H:%M', data), tipo, descricao, valor FROM movimentacoes_caixa ORDER BY id DESC"
+    )
+    dados = cursor.fetchall()
+    conn.close()
+    return dados
+
 
 def excluir_movimentacao_caixa(mov_id):
     conn = conectar()
@@ -503,125 +735,88 @@ def excluir_movimentacao_caixa(mov_id):
     conn.commit()
     conn.close()
 
-def listar_movimentacoes_caixa():
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT id, strftime('%d/%m/%Y %H:%M', data), tipo, descricao, valor
-        FROM movimentacoes_caixa
-        ORDER BY id DESC
-    """)
-    dados = cursor.fetchall()
-    conn.close()
-    return dados
-
-# --- OPERAÇÕES DE ABERTURA E FECHAMENTO DE CAIXA ---
-def obter_ultimo_fechamento():
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT valor_fechamento, strftime('%d/%m/%Y', data_dia)
-        FROM caixa_diario
-        WHERE status = 'FECHADO' AND data_dia < date('now', 'localtime')
-        ORDER BY data_dia DESC
-        LIMIT 1
-    """)
-    dado = cursor.fetchone()
-    conn.close()
-    return dado if dado else (0.0, None)
-
-def obter_caixa_hoje():
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("""
-        SELECT id, strftime('%d/%m/%Y', data_dia), valor_abertura, valor_fechamento, status, COALESCE(observacao, '')
-        FROM caixa_diario
-        WHERE data_dia = date('now', 'localtime')
-    """)
-    dado = cursor.fetchone()
-    conn.close()
-    return dado
-
-def abrir_caixa_hoje(valor_abertura):
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO caixa_diario (data_dia, valor_abertura, valor_fechamento, status)
-        VALUES (date('now', 'localtime'), ?, NULL, 'ABERTO')
-        ON CONFLICT(data_dia) DO UPDATE SET
-            valor_abertura = excluded.valor_abertura,
-            status = 'ABERTO'
-    """, (valor_abertura,))
-    conn.commit()
-    conn.close()
-
-def fechar_caixa_hoje(valor_fechamento, observacao=""):
-    conn = conectar()
-    cursor = conn.cursor()
-    cursor.execute("""
-        UPDATE caixa_diario
-        SET valor_fechamento = ?, status = 'FECHADO', observacao = ?
-        WHERE data_dia = date('now', 'localtime')
-    """, (valor_fechamento, observacao))
-    conn.commit()
-    conn.close()
 
 def obter_movimento_hoje():
+    hoje_iso = datetime.now().strftime("%Y-%m-%d")
     conn = conectar()
     cursor = conn.cursor()
 
-    cursor.execute("""
+    cursor.execute(
+        """
         SELECT forma_pagamento, COALESCE(SUM(valor), 0)
         FROM venda_pagamentos
-        WHERE date(data) = date('now', 'localtime')
+        WHERE date(data) = ?
         GROUP BY forma_pagamento
-    """)
-    por_pgto = dict(cursor.fetchall())
+        """,
+        (hoje_iso,),
+    )
+    pgtos = dict(cursor.fetchall())
 
-    cursor.execute("""
-        SELECT forma_pagamento, COALESCE(SUM(total_venda), 0)
-        FROM vendas
-        WHERE date(data) = date('now', 'localtime') AND COALESCE(detalhado, 0) = 0
-        GROUP BY forma_pagamento
-    """)
-    for forma, soma in cursor.fetchall():
-        por_pgto[forma] = por_pgto.get(forma, 0.0) + soma
+    dinheiro = float(pgtos.get("Dinheiro", 0.0))
+    pix = float(pgtos.get("Pix", 0.0))
+    debito = float(pgtos.get("Cartão de Débito", 0.0))
+    credito = float(pgtos.get("Cartão de Crédito", 0.0))
+    outros_digitais = round(pix + debito + credito, 2)
 
-    cursor.execute("""
-        SELECT COALESCE(SUM(total_venda), 0),
-               COALESCE(SUM(total_venda - lucro_total), 0),
-               COALESCE(SUM(lucro_total), 0)
-        FROM vendas
-        WHERE date(data) = date('now', 'localtime')
-    """)
-    totais = cursor.fetchone()
-
-    cursor.execute("""
+    cursor.execute(
+        """
         SELECT tipo, COALESCE(SUM(valor), 0)
         FROM movimentacoes_caixa
-        WHERE date(data) = date('now', 'localtime')
+        WHERE date(data) = ?
         GROUP BY tipo
-    """)
-    movs_caixa = dict(cursor.fetchall())
+        """,
+        (hoje_iso,),
+    )
+    movs = dict(cursor.fetchall())
+    suprimentos = float(movs.get("SUPRIMENTO", 0.0))
+    sangrias = float(movs.get("SANGRIA", 0.0))
+
+    cursor.execute(
+        """
+        SELECT COALESCE(SUM(total_venda), 0), COALESCE(SUM(lucro_total), 0)
+        FROM vendas
+        WHERE date(data) = ?
+        """,
+        (hoje_iso,),
+    )
+    fat_dia, lucro_dia = cursor.fetchone()
+    fat_dia = float(fat_dia or 0.0)
+    lucro_dia = float(lucro_dia or 0.0)
+    custo_dia = round(fat_dia - lucro_dia, 2)
 
     conn.close()
-
-    dinheiro = por_pgto.get("Dinheiro", 0.0)
-    pix = por_pgto.get("Pix", 0.0)
-    debito = por_pgto.get("Cartão de Débito", 0.0)
-    credito = por_pgto.get("Cartão de Crédito", 0.0)
-    suprimentos = movs_caixa.get("SUPRIMENTO", 0.0)
-    sangrias = movs_caixa.get("SANGRIA", 0.0)
-
     return {
         "dinheiro": dinheiro,
         "pix": pix,
         "debito": debito,
         "credito": credito,
-        "outros_digitais": pix + debito + credito,
+        "outros_digitais": outros_digitais,
         "suprimentos": suprimentos,
         "sangrias": sangrias,
-        "faturamento_dia": totais[0],
-        "custo_dia": totais[1],
-        "lucro_dia": totais[2],
+        "faturamento_dia": fat_dia,
+        "custo_dia": custo_dia,
+        "lucro_dia": lucro_dia,
     }
+
+
+def obter_resumo_estoque():
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute(
+        "SELECT COALESCE(SUM(preco_custo * estoque), 0), COALESCE(SUM(estoque), 0) FROM produtos WHERE estoque > 0"
+    )
+    custo, qtd = cursor.fetchone()
+    conn.close()
+    return float(custo or 0.0), int(qtd or 0)
+
+
+def obter_resumo_financeiro():
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute("SELECT COALESCE(SUM(total_venda), 0), COALESCE(SUM(lucro_total), 0) FROM vendas")
+    faturamento, lucro = cursor.fetchone()
+    faturamento = float(faturamento or 0.0)
+    lucro = float(lucro or 0.0)
+    custo = round(faturamento - lucro, 2)
+    conn.close()
+    return faturamento, custo, lucro, 0.0

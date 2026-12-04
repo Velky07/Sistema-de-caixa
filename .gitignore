@@ -3,6 +3,7 @@
 *.sqlite
 *.sqlite3
 *.ico
+*.png
 
 # Arquivos gerados pelo PyInstaller e Python
 dist/
@@ -10,3 +11,4 @@ build/
 *.spec
 __pycache__/
 *.pyc
+notas_fiscais/
