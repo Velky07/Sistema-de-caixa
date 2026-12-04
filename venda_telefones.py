@@ -47,20 +47,21 @@ class NotaTelefonePDF(FPDF):
                 break
 
         if caminho_logo:
-            largura_logo = 42
-            x_centralizado = (210 - largura_logo) / 2
-            self.image(caminho_logo, x=x_centralizado, y=8, w=largura_logo)
-            self.ln(44)
+            # Faz o banner ocupar a largura total da folha A4 (210 mm), colado no topo (x=0, y=0)
+            largura_banner = 210
+            info_img = self.image(caminho_logo, x=0, y=0, w=largura_banner)
+            
+            # Calcula a altura exata que o banner ocupou na folha e posiciona o cursor logo abaixo
+            altura_banner = info_img.rendered_height
+            self.set_y(altura_banner + 5)
         else:
-            print("Logo não encontrada na pasta:", _caminho_recurso(""))
             self.set_font(self.familia_fonte, "B", 16)
             self.cell(0, 8, self.texto("OLIZ IMPORTS"), ln=True, align="C")
-
-        self.set_font(self.familia_fonte, "", 9)
-        self.cell(0, 5, self.texto("Comprovante de Venda e Termo de Garantia - Smartphones"), ln=True, align="C")
-        self.ln(3)
-        self.line(10, self.get_y(), 200, self.get_y())
-        self.ln(5)
+            self.set_font(self.familia_fonte, "", 9)
+            self.cell(0, 5, self.texto("Comprovante de Venda e Termo de Garantia - Smartphones"), ln=True, align="C")
+            self.ln(3)
+            self.line(10, self.get_y(), 200, self.get_y())
+            self.ln(5)
 
         
     def footer(self):

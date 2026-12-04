@@ -87,6 +87,16 @@ def inicializar_banco():
         )
     """)
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS despesas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            categoria TEXT NOT NULL,
+            descricao TEXT NOT NULL,
+            valor REAL NOT NULL,
+            data TIMESTAMP DEFAULT (datetime('now', 'localtime'))
+        )
+    """)
+
     # Migração segura para bancos já existentes
     cursor.execute("PRAGMA table_info(vendas)")
     colunas_vendas = {row[1] for row in cursor.fetchall()}
@@ -529,25 +539,46 @@ def obter_dados_nota_telefone(venda_id):
     }
 
 
-def listar_vendas():
+def listar_vendas(mes_ano=None):
+    """mes_ano: formato 'MM/YYYY', None ou 'Todos' para listar tudo."""
     conn = conectar()
     cursor = conn.cursor()
-    cursor.execute(
-        """
-        SELECT
-            id,
-            strftime('%d/%m/%Y %H:%M', data),
-            produto_nome,
-            quantidade,
-            ROUND(total_venda - lucro_total, 2) AS custo_total,
-            total_venda,
-            lucro_total,
-            forma_pagamento,
-            COALESCE(cliente_nome, '-')
-        FROM vendas
-        ORDER BY id DESC
-        """
-    )
+    if mes_ano and mes_ano != "Todos":
+        cursor.execute(
+            """
+            SELECT
+                id,
+                strftime('%d/%m/%Y %H:%M', data),
+                produto_nome,
+                quantidade,
+                ROUND(total_venda - lucro_total, 2) AS custo_total,
+                total_venda,
+                lucro_total,
+                forma_pagamento,
+                COALESCE(cliente_nome, '-')
+            FROM vendas
+            WHERE strftime('%m/%Y', data) = ?
+            ORDER BY id DESC
+            """,
+            (mes_ano,),
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT
+                id,
+                strftime('%d/%m/%Y %H:%M', data),
+                produto_nome,
+                quantidade,
+                ROUND(total_venda - lucro_total, 2) AS custo_total,
+                total_venda,
+                lucro_total,
+                forma_pagamento,
+                COALESCE(cliente_nome, '-')
+            FROM vendas
+            ORDER BY id DESC
+            """
+        )
     dados = cursor.fetchall()
     conn.close()
     return dados
@@ -635,6 +666,137 @@ def cancelar_venda(venda_id):
 
 
 # ==============================================================================
+# DESPESAS DA LOJA E FECHAMENTO MENSAL (INDEPENDENTE DE FORMA DE PAGAMENTO)
+# ==============================================================================
+def registrar_despesa(categoria, descricao, valor, data_iso=None):
+    """data_iso: formato 'YYYY-MM-DD HH:MM:SS' ou None para data/hora atual."""
+    conn = conectar()
+    cursor = conn.cursor()
+    if data_iso:
+        cursor.execute(
+            "INSERT INTO despesas (categoria, descricao, valor, data) VALUES (?, ?, ?, ?)",
+            (categoria.strip(), descricao.strip(), round(float(valor), 2), data_iso),
+        )
+    else:
+        cursor.execute(
+            "INSERT INTO despesas (categoria, descricao, valor) VALUES (?, ?, ?)",
+            (categoria.strip(), descricao.strip(), round(float(valor), 2)),
+        )
+    novo_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return novo_id
+
+
+def listar_despesas(mes_ano=None):
+    """mes_ano: formato 'MM/YYYY', None ou 'Todos' para listar todas."""
+    conn = conectar()
+    cursor = conn.cursor()
+    if mes_ano and mes_ano != "Todos":
+        cursor.execute(
+            """
+            SELECT id, strftime('%d/%m/%Y', data), categoria, descricao, valor
+            FROM despesas
+            WHERE strftime('%m/%Y', data) = ?
+            ORDER BY date(data) DESC, id DESC
+            """,
+            (mes_ano,),
+        )
+    else:
+        cursor.execute(
+            """
+            SELECT id, strftime('%d/%m/%Y', data), categoria, descricao, valor
+            FROM despesas
+            ORDER BY date(data) DESC, id DESC
+            """
+        )
+    dados = cursor.fetchall()
+    conn.close()
+    return dados
+
+
+def excluir_despesa(despesa_id):
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM despesas WHERE id = ?", (despesa_id,))
+    conn.commit()
+    conn.close()
+
+
+def listar_meses_disponiveis():
+    """Retorna lista de 'MM/YYYY' com registros (sempre incluindo o mês atual)."""
+    mes_atual = datetime.now().strftime("%m/%Y")
+    conn = conectar()
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT DISTINCT mes_ano, ano_mes FROM (
+            SELECT strftime('%m/%Y', data) AS mes_ano, strftime('%Y-%m', data) AS ano_mes FROM vendas
+            UNION
+            SELECT strftime('%m/%Y', data) AS mes_ano, strftime('%Y-%m', data) AS ano_mes FROM despesas
+            UNION
+            SELECT strftime('%m/%Y', data) AS mes_ano, strftime('%Y-%m', data) AS ano_mes FROM movimentacoes_caixa
+        )
+        WHERE mes_ano IS NOT NULL
+        ORDER BY ano_mes DESC
+    """)
+    meses = [row[0] for row in cursor.fetchall()]
+    conn.close()
+
+    if mes_atual not in meses:
+        meses.insert(0, mes_atual)
+    return meses
+
+
+def obter_resumo_mensal(mes_ano=None):
+    """Calcula faturamento, custo dos produtos, lucro das vendas, despesas e lucro líquido real."""
+    conn = conectar()
+    cursor = conn.cursor()
+
+    if mes_ano and mes_ano != "Todos":
+        cursor.execute(
+            """
+            SELECT COALESCE(SUM(total_venda), 0), COALESCE(SUM(lucro_total), 0)
+            FROM vendas
+            WHERE strftime('%m/%Y', data) = ?
+            """,
+            (mes_ano,),
+        )
+        faturamento, lucro_vendas = cursor.fetchone()
+
+        cursor.execute(
+            """
+            SELECT COALESCE(SUM(valor), 0)
+            FROM despesas
+            WHERE strftime('%m/%Y', data) = ?
+            """,
+            (mes_ano,),
+        )
+        total_despesas = cursor.fetchone()[0]
+    else:
+        cursor.execute("SELECT COALESCE(SUM(total_venda), 0), COALESCE(SUM(lucro_total), 0) FROM vendas")
+        faturamento, lucro_vendas = cursor.fetchone()
+
+        cursor.execute("SELECT COALESCE(SUM(valor), 0) FROM despesas")
+        total_despesas = cursor.fetchone()[0]
+
+    conn.close()
+
+    faturamento = round(float(faturamento or 0.0), 2)
+    lucro_vendas = round(float(lucro_vendas or 0.0), 2)
+    custo_produtos = round(faturamento - lucro_vendas, 2)
+    total_despesas = round(float(total_despesas or 0.0), 2)
+    lucro_liquido_real = round(lucro_vendas - total_despesas, 2)
+
+    return {
+        "faturamento": faturamento,
+        "custo_produtos": custo_produtos,
+        "lucro_vendas": lucro_vendas,
+        "despesas": total_despesas,
+        "lucro_liquido_real": lucro_liquido_real,
+    }
+
+
+# ==============================================================================
 # CAIXA DIÁRIO E RELATÓRIOS
 # ==============================================================================
 def obter_caixa_hoje():
@@ -717,12 +879,24 @@ def registrar_movimentacao_caixa(tipo, descricao, valor):
     conn.close()
 
 
-def listar_movimentacoes_caixa():
+def listar_movimentacoes_caixa(mes_ano=None):
+    """mes_ano: formato 'MM/YYYY', None ou 'Todos' para listar todas."""
     conn = conectar()
     cursor = conn.cursor()
-    cursor.execute(
-        "SELECT id, strftime('%d/%m/%Y %H:%M', data), tipo, descricao, valor FROM movimentacoes_caixa ORDER BY id DESC"
-    )
+    if mes_ano and mes_ano != "Todos":
+        cursor.execute(
+            """
+            SELECT id, strftime('%d/%m/%Y %H:%M', data), tipo, descricao, valor
+            FROM movimentacoes_caixa
+            WHERE strftime('%m/%Y', data) = ?
+            ORDER BY id DESC
+            """,
+            (mes_ano,),
+        )
+    else:
+        cursor.execute(
+            "SELECT id, strftime('%d/%m/%Y %H:%M', data), tipo, descricao, valor FROM movimentacoes_caixa ORDER BY id DESC"
+        )
     dados = cursor.fetchall()
     conn.close()
     return dados
