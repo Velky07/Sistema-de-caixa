@@ -12,3 +12,8 @@ build/
 __pycache__/
 *.pyc
 notas_fiscais/
+
+# Mobile (React Native / Expo)
+mobile/node_modules/
+mobile/.expo/
+mobile/dist/

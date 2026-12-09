@@ -1,24 +1,42 @@
 import os
 import sys
 import ctypes
+import threading
 import tkinter as tk
 from tkinter import ttk
+import uvicorn
 import database as db
 import tema
+import servidor_celular
 from pdv import TelaPDV
 from venda_telefones import TelaVendaTelefones
 from clientes import TelaClientes
 from produtos import TelaProdutos
 from relatorios import TelaRelatorios
 
+
 def caminho_recurso(arquivo):
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, arquivo)
+
+
+def iniciar_servidor_background():
+    try:
+        uvicorn.run(
+            servidor_celular.app,
+            host="0.0.0.0",
+            port=8000,
+            log_config=None,
+        )
+    except Exception:
+        pass
+
 
 try:
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("sistemacaixa.pdv.local.1")
 except Exception:
     pass
+
 
 class AplicativoCaixa:
     def __init__(self, root):
@@ -35,12 +53,18 @@ class AplicativoCaixa:
         db.inicializar_banco()
         tema.aplicar_tema(self.root, "escuro")
 
+        # Inicia a API FastAPI em segundo plano (fecha automaticamente ao fechar o app)
+        threading.Thread(target=iniciar_servidor_background, daemon=True).start()
+        ip_local = servidor_celular.obter_ip_local()
+
         # Barra superior
         barra_topo = ttk.Frame(self.root)
         barra_topo.pack(fill="x", padx=10, pady=(8, 0))
 
         ttk.Label(
-            barra_topo, text="Controle de Caixa e Estoque", font=("Arial", 11, "bold")
+            barra_topo,
+            text=f"Controle de Caixa e Estoque   |   App Mobile: http://{ip_local}:8000",
+            font=("Arial", 10, "bold"),
         ).pack(side="left")
 
         self.btn_tema = ttk.Button(
@@ -83,6 +107,7 @@ class AplicativoCaixa:
         aba_atual = self.abas.nametowidget(self.abas.select())
         if hasattr(aba_atual, "atualizar_dados"):
             aba_atual.atualizar_dados()
+
 
 if __name__ == "__main__":
     root = tk.Tk()

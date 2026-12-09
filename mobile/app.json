@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Oliz Imports Caixa",
+    "slug": "mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#003373"
+    },
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#003373",
+        "foregroundImage": "./assets/icon.png"
+      },
+      "package": "com.velky.mobile"
+    },
+    "web": {
+      "output": "single",
+      "name": "Oliz Imports Caixa",
+      "shortName": "Oliz Caixa",
+      "favicon": "./assets/icon.png",
+      "themeColor": "#003373",
+      "backgroundColor": "#1e1e1e",
+      "display": "standalone"
+    },
+    "extra": {
+      "eas": {
+        "projectId": "45ae73bb-24b9-4ac3-9353-a0c699283e63"
+      }
+    }
+  }
+}
